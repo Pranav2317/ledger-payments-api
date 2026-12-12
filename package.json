@@ -1,0 +1,36 @@
+{
+  "name": "ledger-payments-api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Correctness-first payments backend: payment-intent state machine, idempotency keys, double-entry ledger, signed webhooks from a transactional outbox.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "dev": "tsx src/dev.ts",
+    "start": "node dist/src/server.js",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "demo": "tsx scripts/demo.ts",
+    "migrate": "tsx scripts/migrate.ts",
+    "migrate:status": "tsx scripts/migrate.ts status",
+    "flags": "tsx scripts/flags.ts",
+    "check:invariants": "tsx scripts/check-invariants.ts",
+    "receiver": "tsx src/webhooks/receiver-cli.ts"
+  },
+  "dependencies": {
+    "fastify": "^5.12.9",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "fast-check": "^4.11.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

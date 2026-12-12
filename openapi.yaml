@@ -1,0 +1,449 @@
+openapi: 3.1.0
+info:
+  title: Ledger Payments API
+  version: "2026-11-01"
+  description: |
+    Correctness-first payments backend: payment-intent state machine, idempotent
+    POSTs, double-entry ledger, and signed webhooks delivered from an outbox.
+
+    * Amounts are integers in the currency's minor unit (cents, paise, yen, fils).
+    * Every POST requires an `Idempotency-Key` header.
+    * Responses are rendered for the API version in `Ledger-Version`
+      (default: the server's pinned version). Unknown versions are rejected.
+    * Every response carries a `Request-Id` header; errors repeat it in the body.
+servers:
+  - url: http://127.0.0.1:4000
+tags:
+  - name: PaymentIntents
+  - name: Refunds
+  - name: Webhooks
+  - name: Ledger
+  - name: Meta
+
+paths:
+  /v1/payment_intents:
+    post:
+      tags: [PaymentIntents]
+      summary: Create a PaymentIntent (status requires_payment_method)
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }, { $ref: "#/components/parameters/LedgerVersion" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [amount, currency]
+              properties:
+                amount: { type: integer, minimum: 1, maximum: 1000000000, example: 2500 }
+                currency: { $ref: "#/components/schemas/Currency" }
+                description: { type: string, maxLength: 500 }
+      responses:
+        "201": { $ref: "#/components/responses/PaymentIntent" }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    get:
+      tags: [PaymentIntents]
+      summary: List PaymentIntents, newest first
+      parameters:
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/StartingAfter" }
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/PaymentStatus" }
+        - { $ref: "#/components/parameters/LedgerVersion" }
+      responses:
+        "200":
+          description: A page of PaymentIntents
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PaymentIntentList" }
+        "400": { $ref: "#/components/responses/Error" }
+
+  /v1/payment_intents/{id}:
+    get:
+      tags: [PaymentIntents]
+      summary: Retrieve a PaymentIntent
+      parameters: [{ $ref: "#/components/parameters/Id" }, { $ref: "#/components/parameters/LedgerVersion" }]
+      responses:
+        "200": { $ref: "#/components/responses/PaymentIntent" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /v1/payment_intents/{id}/confirm:
+    post:
+      tags: [PaymentIntents]
+      summary: Confirm with a payment method (requires_payment_method -> processing -> succeeded | failed)
+      description: |
+        Test payment methods: `pm_card_visa`, `pm_card_mastercard` (succeed), `pm_card_declined`,
+        `pm_card_insufficient_funds` (fail), `pm_card_async` (stays processing until settled),
+        `pm_card_processor_timeout` (outcome unknown; stays processing).
+      parameters: [{ $ref: "#/components/parameters/Id" }, { $ref: "#/components/parameters/IdempotencyKey" }, { $ref: "#/components/parameters/LedgerVersion" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [payment_method]
+              properties:
+                payment_method: { type: string, example: pm_card_visa }
+      responses:
+        "200": { $ref: "#/components/responses/PaymentIntent" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /v1/payment_intents/{id}/cancel:
+    post:
+      tags: [PaymentIntents]
+      summary: Cancel (only from requires_payment_method)
+      parameters: [{ $ref: "#/components/parameters/Id" }, { $ref: "#/components/parameters/IdempotencyKey" }, { $ref: "#/components/parameters/LedgerVersion" }]
+      responses:
+        "200": { $ref: "#/components/responses/PaymentIntent" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /v1/test_helpers/payment_intents/{id}/settle:
+    post:
+      tags: [PaymentIntents]
+      summary: Simulate the processor's async result for a processing PaymentIntent
+      parameters: [{ $ref: "#/components/parameters/Id" }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [outcome]
+              properties:
+                outcome: { type: string, enum: [succeeded, failed] }
+                failure_code: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/PaymentIntent" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /v1/refunds:
+    post:
+      tags: [Refunds]
+      summary: Refund all or part of a succeeded PaymentIntent
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [payment_intent]
+              properties:
+                payment_intent: { type: string }
+                amount: { type: integer, minimum: 1, description: Defaults to the remaining refundable amount }
+                reason: { type: string, enum: [duplicate, fraudulent, requested_by_customer] }
+      responses:
+        "201":
+          description: Refund created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Refund" }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    get:
+      tags: [Refunds]
+      summary: List refunds
+      parameters:
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/StartingAfter" }
+        - { name: payment_intent, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: A page of refunds
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/ListMeta" }
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: "#/components/schemas/Refund" } }
+
+  /v1/refunds/{id}:
+    get:
+      tags: [Refunds]
+      summary: Retrieve a refund
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: The refund
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Refund" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /v1/webhook_endpoints:
+    post:
+      tags: [Webhooks]
+      summary: Register an endpoint; it is pinned to the request's API version
+      description: The signing `secret` is returned only in this response.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }, { $ref: "#/components/parameters/LedgerVersion" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [url]
+              properties:
+                url: { type: string, format: uri }
+      responses:
+        "201":
+          description: Endpoint created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WebhookEndpoint" }
+        "400": { $ref: "#/components/responses/Error" }
+
+  /v1/webhook_deliveries:
+    get:
+      tags: [Webhooks]
+      summary: List outbox deliveries (inspect retries and dead letters)
+      parameters:
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/StartingAfter" }
+        - { name: status, in: query, schema: { type: string, enum: [pending, in_flight, delivered, dead] } }
+      responses:
+        "200":
+          description: A page of deliveries
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/ListMeta" }
+                  - type: object
+                    properties:
+                      data: { type: array, items: { $ref: "#/components/schemas/WebhookDelivery" } }
+
+  /v1/webhook_deliveries/{id}/retry:
+    post:
+      tags: [Webhooks]
+      summary: Re-drive a dead-lettered delivery
+      parameters: [{ $ref: "#/components/parameters/Id" }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "200":
+          description: Delivery re-queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WebhookDelivery" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /v1/ledger/balances:
+    get:
+      tags: [Ledger]
+      summary: Balance of every ledger account, per currency
+      responses:
+        "200":
+          description: Balances
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: ledger_balances }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        account: { type: string, enum: [processor_receivable, merchant_balance, fee_revenue] }
+                        currency: { $ref: "#/components/schemas/Currency" }
+                        debits: { type: integer }
+                        credits: { type: integer }
+                        balance: { type: integer, description: In the account's normal direction }
+
+  /v1/ledger/invariants:
+    get:
+      tags: [Ledger]
+      summary: Run all ledger invariants (200 if all hold, 500 otherwise)
+      responses:
+        "200": { $ref: "#/components/responses/InvariantReport" }
+        "500": { $ref: "#/components/responses/InvariantReport" }
+
+  /v1/versions:
+    get:
+      tags: [Meta]
+      summary: Known API versions and the changelog
+      responses:
+        "200": { description: Versions }
+
+  /health:
+    get:
+      tags: [Meta]
+      summary: Liveness
+      responses:
+        "200": { description: OK }
+
+components:
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        1-255 printable ASCII chars. Same key + same request replays the stored response
+        (with `Idempotent-Replayed: true`). Same key + different method/path/body -> 409
+        `idempotency_key_reused`. Same key while the first request is running -> 409
+        `idempotency_request_in_progress`. 5xx responses are not stored.
+      schema: { type: string, maxLength: 255 }
+    LedgerVersion:
+      name: Ledger-Version
+      in: header
+      required: false
+      schema: { type: string, enum: ["2026-06-01", "2026-11-01"] }
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+    StartingAfter:
+      name: starting_after
+      in: query
+      description: Opaque cursor from a previous page's `next_cursor`
+      schema: { type: string }
+
+  headers:
+    RequestId:
+      description: Unique id for this request; also logged and included in error bodies
+      schema: { type: string, example: req_8cez1H-jVU6jUNv- }
+
+  responses:
+    PaymentIntent:
+      description: A PaymentIntent
+      headers:
+        Request-Id: { $ref: "#/components/headers/RequestId" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/PaymentIntent" }
+    Error:
+      description: Error
+      headers:
+        Request-Id: { $ref: "#/components/headers/RequestId" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    InvariantReport:
+      description: Invariant report
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              object: { const: invariant_report }
+              ok: { type: boolean }
+              checks:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name: { type: string }
+                    ok: { type: boolean }
+                    description: { type: string }
+                    violations: { type: array, items: {} }
+
+  schemas:
+    Currency:
+      type: string
+      enum: [usd, eur, gbp, inr, jpy, kwd]
+    PaymentStatus:
+      type: string
+      enum: [requires_payment_method, processing, succeeded, failed, canceled]
+    PaymentIntent:
+      type: object
+      description: |
+        Shape for 2026-11-01. In 2026-06-01, `last_payment_error` is replaced by
+        `failure_code` (string or null).
+      properties:
+        id: { type: string, example: pi_LHlWefN0fMfC9ymO }
+        object: { const: payment_intent }
+        amount: { type: integer }
+        currency: { $ref: "#/components/schemas/Currency" }
+        status: { $ref: "#/components/schemas/PaymentStatus" }
+        payment_method: { type: [string, "null"] }
+        amount_received: { type: integer }
+        amount_refunded: { type: integer }
+        application_fee_amount: { type: integer }
+        last_payment_error:
+          oneOf:
+            - type: "null"
+            - type: object
+              properties:
+                code: { type: string }
+                message: { type: [string, "null"] }
+        description: { type: [string, "null"] }
+        created: { type: integer, description: Unix seconds }
+    Refund:
+      type: object
+      properties:
+        id: { type: string }
+        object: { const: refund }
+        amount: { type: integer }
+        currency: { $ref: "#/components/schemas/Currency" }
+        payment_intent: { type: string }
+        reason: { type: [string, "null"] }
+        status: { const: succeeded }
+        created: { type: integer }
+    WebhookEndpoint:
+      type: object
+      properties:
+        id: { type: string }
+        object: { const: webhook_endpoint }
+        url: { type: string }
+        api_version: { type: string }
+        secret: { type: string, description: Only present in the create response }
+        created: { type: integer }
+    WebhookDelivery:
+      type: object
+      properties:
+        id: { type: string }
+        object: { const: webhook_delivery }
+        event: { type: string }
+        endpoint: { type: string }
+        status: { type: string, enum: [pending, in_flight, delivered, dead] }
+        attempts: { type: integer }
+        next_attempt_at: { type: [integer, "null"] }
+        last_response_status: { type: [integer, "null"] }
+        last_error: { type: [string, "null"] }
+        delivered_at: { type: [integer, "null"] }
+        created: { type: integer }
+    ListMeta:
+      type: object
+      properties:
+        object: { const: list }
+        has_more: { type: boolean }
+        next_cursor: { type: [string, "null"] }
+    PaymentIntentList:
+      allOf:
+        - { $ref: "#/components/schemas/ListMeta" }
+        - type: object
+          properties:
+            data: { type: array, items: { $ref: "#/components/schemas/PaymentIntent" } }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [type, code, message, request_id]
+          properties:
+            type:
+              type: string
+              enum: [invalid_request_error, idempotency_error, invalid_state_error, not_found_error, api_error]
+            code: { type: string, example: payment_intent_unexpected_state }
+            message: { type: string }
+            param: { type: string }
+            request_id: { type: string }
